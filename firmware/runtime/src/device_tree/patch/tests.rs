@@ -16,7 +16,7 @@ use fdt::Fdt;
 fn adds_reserved_memory_using_root_cell_widths() {
     let source = fixture(1, 1, false);
     let reservation = range(0x1000, 0x2000);
-    let output = prepare_next_stage(&source, Some(reservation), &[]).unwrap();
+    let output = prepare_next_stage(&source, &[reservation], &[]).unwrap();
     let fdt = Fdt::new(&output).unwrap();
     let parent = fdt.find_node("/reserved-memory").unwrap();
     assert_eq!(property_u32(parent, "#address-cells"), 1);
@@ -32,7 +32,7 @@ fn adds_reserved_memory_using_root_cell_widths() {
 #[test]
 fn adds_child_to_existing_reserved_memory() {
     let source = fixture(2, 2, true);
-    let output = prepare_next_stage(&source, Some(range(0x1_0000_0000, 0x4000)), &[]).unwrap();
+    let output = prepare_next_stage(&source, &[range(0x1_0000_0000, 0x4000)], &[]).unwrap();
     let fdt = Fdt::new(&output).unwrap();
     assert!(fdt.find_node("/reserved-memory/keep@2000").is_some());
     let node = fdt
@@ -47,9 +47,9 @@ fn adds_child_to_existing_reserved_memory() {
 fn rejects_an_already_generated_firmware_reservation() {
     let source = fixture(2, 2, false);
     let reservation = range(0x1_0000_0000, 0x4000);
-    let output = prepare_next_stage(&source, Some(reservation), &[]).unwrap();
+    let output = prepare_next_stage(&source, &[reservation], &[]).unwrap();
     assert_eq!(
-        prepare_next_stage(&output, Some(reservation), &[]),
+        prepare_next_stage(&output, &[reservation], &[]),
         Err(Error::InvalidArgs)
     );
 }
@@ -57,7 +57,7 @@ fn rejects_an_already_generated_firmware_reservation() {
 #[test]
 fn replaces_only_the_node_at_the_exact_path() {
     let source = fixture(2, 2, false);
-    let output = prepare_next_stage(&source, None, &["/soc/clint@2000000"]).unwrap();
+    let output = prepare_next_stage(&source, &[], &["/soc/clint@2000000"]).unwrap();
     let fdt = Fdt::new(&output).unwrap();
     assert!(fdt.find_node("/soc").is_some());
     assert!(fdt.find_node("/soc/clint@2000000").is_none());
@@ -68,7 +68,7 @@ fn replaces_only_the_node_at_the_exact_path() {
 fn rejects_relative_hidden_node_path() {
     let source = fixture(2, 2, false);
     assert_eq!(
-        prepare_next_stage(&source, None, &["clint@2000000"]),
+        prepare_next_stage(&source, &[], &["clint@2000000"]),
         Err(Error::InvalidArgs)
     );
 }
@@ -78,7 +78,7 @@ fn adds_reservation_and_replaces_node_in_one_rewrite() {
     let source = fixture(2, 2, false);
     let output = prepare_next_stage(
         &source,
-        Some(range(0x1_0000_0000, 0x4000)),
+        &[range(0x1_0000_0000, 0x4000)],
         &["/soc/clint@2000000"],
     )
     .unwrap();
@@ -94,7 +94,7 @@ fn adds_reservation_and_replaces_node_in_one_rewrite() {
 fn rejects_value_that_does_not_fit_one_cell() {
     let source = fixture(1, 1, false);
     assert_eq!(
-        prepare_next_stage(&source, Some(range(0x1_0000_0000, 0x1000)), &[]),
+        prepare_next_stage(&source, &[range(0x1_0000_0000, 0x1000)], &[]),
         Err(Error::Overflow)
     );
 }
@@ -105,7 +105,7 @@ fn rejects_malformed_structure_without_panicking() {
     let structure_offset = read_usize(&source, STRUCTURE_OFFSET_OFFSET).unwrap();
     source[structure_offset..structure_offset + 4].copy_from_slice(&0xffff_ffffu32.to_be_bytes());
     assert_eq!(
-        prepare_next_stage(&source, None, &[]),
+        prepare_next_stage(&source, &[], &[]),
         Err(Error::InvalidArgs)
     );
 }
@@ -120,7 +120,7 @@ fn rejects_unsupported_header_version() {
     )
     .unwrap();
     assert_eq!(
-        prepare_next_stage(&source, None, &[]),
+        prepare_next_stage(&source, &[], &[]),
         Err(Error::InvalidArgs)
     );
 
@@ -132,7 +132,7 @@ fn rejects_unsupported_header_version() {
     )
     .unwrap();
     assert_eq!(
-        prepare_next_stage(&source, None, &[]),
+        prepare_next_stage(&source, &[], &[]),
         Err(Error::InvalidArgs)
     );
 }

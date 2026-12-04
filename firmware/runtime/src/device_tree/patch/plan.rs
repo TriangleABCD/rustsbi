@@ -125,7 +125,7 @@ impl EditPlanner {
         start: usize,
         name: &str,
         hidden_node_paths: &[&str],
-        reservation_name: Option<&str>,
+        reservation_names: &[&str],
     ) -> Result<()> {
         if self.root_end.is_some() {
             return Err(Error::InvalidArgs);
@@ -150,7 +150,7 @@ impl EditPlanner {
             .stack
             .last()
             .is_some_and(|parent| parent.is_reserved_memory)
-            && reservation_name == Some(name);
+            && reservation_names.contains(&name);
         self.stack.push(OpenNode {
             start,
             previous_path_length,
@@ -338,7 +338,7 @@ pub(in crate::device_tree::patch) fn plan_edits(
     structure: &[u8],
     strings: &[u8],
     hidden_node_paths: &[&str],
-    reservation_name: Option<&str>,
+    reservation_names: &[&str],
 ) -> Result<EditPlan> {
     let mut offset = 0;
     let mut planner = EditPlanner::new();
@@ -349,7 +349,7 @@ pub(in crate::device_tree::patch) fn plan_edits(
         match token {
             BEGIN_NODE => {
                 let name = take_c_string(structure, &mut offset)?;
-                planner.begin_node(token_offset, name, hidden_node_paths, reservation_name)?;
+                planner.begin_node(token_offset, name, hidden_node_paths, reservation_names)?;
             }
             PROPERTY => {
                 let length = take_u32(structure, &mut offset)? as usize;

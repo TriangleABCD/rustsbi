@@ -16,5 +16,16 @@ pub(super) fn prepare_device_tree(
 ) -> Result<PhysAddr> {
     let firmware_reservation =
         (!memory.firmware_is_reserved()).then(|| memory.firmware_image_range());
-    device_tree.prepare_next_stage(firmware_reservation, hidden_node_paths)
+    // TSM 的机密区也必须从宿主的视角里被标走：那 4 GiB 在 /memory 里，但宿主不能用。
+    let confidential = crate::atfield::confidential_reservation();
+    match (firmware_reservation, confidential) {
+        (Some(firmware), Some(confidential)) => {
+            device_tree.prepare_next_stage(&[firmware, confidential], hidden_node_paths)
+        }
+        (Some(firmware), None) => device_tree.prepare_next_stage(&[firmware], hidden_node_paths),
+        (None, Some(confidential)) => {
+            device_tree.prepare_next_stage(&[confidential], hidden_node_paths)
+        }
+        (None, None) => device_tree.prepare_next_stage(&[], hidden_node_paths),
+    }
 }

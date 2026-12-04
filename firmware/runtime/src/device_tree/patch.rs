@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use alloc::{format, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::mem::size_of;
 
 use crate::{Error, Result};
@@ -70,7 +70,7 @@ pub(super) fn set_total_size(output: &mut [u8], capacity: usize) -> Result<()> {
 /// Returns a validated DTB with the requested next-stage edits.
 pub(super) fn prepare_next_stage(
     source: &[u8],
-    firmware_reservation: Option<Reservation>,
+    reservations: &[Reservation],
     hidden_node_paths: &[&str],
 ) -> Result<Vec<u8>> {
     if hidden_node_paths
@@ -81,20 +81,23 @@ pub(super) fn prepare_next_stage(
     }
 
     let layout = Layout::parse(source)?;
-    let reservation_name =
-        firmware_reservation.map(|reservation| format!("mmode_resv1@{:x}", reservation.address()));
+    // 多个保留区按出现顺序编号：`mmode_resv1@<addr>`、`mmode_resv2@<addr>`……
+    let names: Vec<String> = reservations
+        .iter()
+        .enumerate()
+        .map(|(index, reservation)| format!("mmode_resv{}@{:x}", index + 1, reservation.address()))
+        .collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let edits = plan::plan_edits(
         layout.structure,
         layout.strings,
         hidden_node_paths,
-        reservation_name.as_deref(),
+        &name_refs,
     )?;
     let mut structure = layout.structure.to_vec();
     nop_nodes(&mut structure, &edits.hidden_nodes)?;
 
-    if let (Some(reservation), Some(name)) = (firmware_reservation, reservation_name.as_deref()) {
-        add_firmware_reservation(&layout, &edits, &structure, reservation, name)
-    } else {
+    if reservations.is_empty() {
         let mut output = source[..layout.total_size].to_vec();
         let end = layout
             .structure_offset
@@ -105,15 +108,17 @@ pub(super) fn prepare_next_stage(
             .ok_or(Error::InvalidArgs)?
             .copy_from_slice(&structure);
         Ok(output)
+    } else {
+        add_reservations(&layout, &edits, &structure, reservations, &names)
     }
 }
 
-fn add_firmware_reservation(
+fn add_reservations(
     layout: &Layout<'_>,
     edits: &EditPlan,
     structure: &[u8],
-    reservation: Reservation,
-    child_name: &str,
+    reservations: &[Reservation],
+    names: &[String],
 ) -> Result<Vec<u8>> {
     if let Some(reserved) = edits.reserved_memory.as_ref()
         && (!reserved.accepts_firmware_child
@@ -136,21 +141,19 @@ fn add_firmware_reservation(
     let reg_name = writer::append_string(&mut strings, "reg")?;
     let no_map_name = writer::append_string(&mut strings, "no-map")?;
 
-    let mut child = Vec::new();
-    writer::push_begin_node(&mut child, child_name)?;
-    let mut encoded_range = Vec::new();
-    writer::push_cells(
-        &mut encoded_range,
-        reservation.address(),
-        cells.address_cells,
-    )?;
-    writer::push_cells(&mut encoded_range, reservation.size(), cells.size_cells)?;
-    writer::push_property(&mut child, reg_name, &encoded_range)?;
-    writer::push_property(&mut child, no_map_name, &[])?;
-    writer::push_u32(&mut child, format::END_NODE);
+    let mut children = Vec::new();
+    for (reservation, name) in reservations.iter().zip(names) {
+        writer::push_begin_node(&mut children, name)?;
+        let mut encoded_range = Vec::new();
+        writer::push_cells(&mut encoded_range, reservation.address(), cells.address_cells)?;
+        writer::push_cells(&mut encoded_range, reservation.size(), cells.size_cells)?;
+        writer::push_property(&mut children, reg_name, &encoded_range)?;
+        writer::push_property(&mut children, no_map_name, &[])?;
+        writer::push_u32(&mut children, format::END_NODE);
+    }
 
     let (insertion_offset, insertion) = if let Some(reserved) = edits.reserved_memory.as_ref() {
-        (reserved.end, child)
+        (reserved.end, children)
     } else {
         let mut parent = Vec::new();
         writer::push_begin_node(&mut parent, "reserved-memory")?;
@@ -165,7 +168,7 @@ fn add_firmware_reservation(
             &cells.size_cells.to_be_bytes(),
         )?;
         writer::push_property(&mut parent, ranges_name, &[])?;
-        parent.extend_from_slice(&child);
+        parent.extend_from_slice(&children);
         writer::push_u32(&mut parent, format::END_NODE);
         (edits.root_end, parent)
     };

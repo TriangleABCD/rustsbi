@@ -8,12 +8,30 @@
 //!
 //! 因此这里可以把它当普通函数调用：`jalr` 过去，等它 `ret` 回来，继续固件的流程。
 
+use runtime::memory::{PhysAddr, PhysAddrRange};
+
 /// AT Field 入口的物理地址。
 ///
 /// QEMU `virt` 用 `-m 8G` 时 RAM 是 `0x8000_0000..0x2_8000_0000`；机密区取**高 4 GiB**
 /// （`0x1_8000_0000..0x2_8000_0000`），TSM 就装在它的起点。
 /// **必须与 AT Field 的 `linker.ld`（`_conf_start`）保持一致**。
 const ATFIELD_ENTRY: usize = 0x1_8000_0000;
+
+/// 机密区大小：RAM 的高 4 GiB。**必须与 AT Field 的 `linker.ld`（`_conf_end`）一致**
+/// （`-m 8G` 时是 `0x2_8000_0000 - 0x1_8000_0000`）。
+const ATFIELD_CONFIDENTIAL_SIZE: usize = 0x1_0000_0000;
+
+/// 机密区必须从**宿主看到的设备树**里被标成不可用。
+///
+/// 隔离本身靠 PMP（宿主访问会被拒），但 FDT 是宿主用来决定"哪些物理页能分配"的
+/// 静态配置：不标走的话，宿主会往 `0x1_8000_0000` 以上分页，然后每访问一次就 fault
+/// 一次。而且这份 FDT 将来要进入度量范围，所以它说的是不是实话很重要。
+///
+/// 由 `/reserved-memory` 的一个 `no-map` 子节点表达（见
+/// `decisions/2026-11-07-fdt-reserved-confidential-region.md`）。
+pub(crate) fn confidential_reservation() -> Option<PhysAddrRange> {
+    PhysAddrRange::from_start_len(PhysAddr::new(ATFIELD_ENTRY), ATFIELD_CONFIDENTIAL_SIZE).ok()
+}
 
 /// `a1` 的角色取值，必须与 AT Field 的 `src/start.S` 一致。
 const ROLE_PRIMARY: usize = 0;

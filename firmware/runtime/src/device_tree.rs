@@ -410,29 +410,28 @@ impl PlatformDescription {
 
     /// Prepares the device tree passed to the next stage.
     ///
-    /// Adds the firmware reservation and hides selected nodes, then copies the
+    /// Adds the given reservations and hides selected nodes, then copies the
     /// result into the destination supplied at construction. Even without edits,
     /// a distinct destination receives the source tree. `totalsize` includes the
     /// destination capacity and unused space is zeroed. Insufficient capacity
     /// returns an error before any destination bytes are written.
     pub fn prepare_next_stage(
         self,
-        firmware_reservation: Option<PhysAddrRange>,
+        reservations: &[PhysAddrRange],
         hidden_node_paths: &[&str],
     ) -> Result<PhysAddr> {
         let destination = self.destination.start();
         let capacity = self.destination.size();
-        let reservation = firmware_reservation
-            .map(|reservation| {
-                let address =
-                    u64::try_from(reservation.start().as_usize()).map_err(|_| Error::Overflow)?;
-                let size = u64::try_from(reservation.size()).map_err(|_| Error::Overflow)?;
-                patch::Reservation::new(address, size).ok_or(Error::InvalidArgs)
-            })
-            .transpose()?;
+        let mut converted = Vec::with_capacity(reservations.len());
+        for reservation in reservations {
+            let address =
+                u64::try_from(reservation.start().as_usize()).map_err(|_| Error::Overflow)?;
+            let size = u64::try_from(reservation.size()).map_err(|_| Error::Overflow)?;
+            converted.push(patch::Reservation::new(address, size).ok_or(Error::InvalidArgs)?);
+        }
         let mut rewritten = {
             let source = self.source()?;
-            patch::prepare_next_stage(source, reservation, hidden_node_paths)?
+            patch::prepare_next_stage(source, &converted, hidden_node_paths)?
         };
         if rewritten.len() > capacity {
             return Err(Error::NotEnoughResources);
@@ -644,7 +643,9 @@ mod tests {
                 PhysAddrRange::from_start_len(PhysAddr::new(0x8000_0000), 0x1000).unwrap()
             });
             assert_eq!(
-                description.prepare_next_stage(reservation, &[]).unwrap(),
+                description
+                    .prepare_next_stage(reservation.as_slice(), &[])
+                    .unwrap(),
                 destination.start()
             );
             let tree = Fdt::new(&test_bytes(&target_storage)[8..1288]).unwrap();
@@ -675,7 +676,7 @@ mod tests {
                 PhysAddrRange::from_start_len(PhysAddr::new(0x8000_0000), 0x1000).unwrap()
             });
             assert_eq!(
-                description.prepare_next_stage(reservation, &[]),
+                description.prepare_next_stage(reservation.as_slice(), &[]),
                 Err(Error::NotEnoughResources)
             );
             assert_eq!(target_storage, original_target);
@@ -698,7 +699,7 @@ mod tests {
         let reservation =
             PhysAddrRange::from_start_len(PhysAddr::new(0x8000_0000), 0x1000).unwrap();
         assert_eq!(
-            description.prepare_next_stage(Some(reservation), &[]),
+            description.prepare_next_stage(&[reservation], &[]),
             Ok(address)
         );
         let tree = Fdt::new(&test_bytes(&storage)[..destination.size()]).unwrap();
@@ -719,7 +720,7 @@ mod tests {
         // SAFETY: source and destination are separate live 72-byte allocations.
         let description =
             unsafe { PlatformDescription::from_raw(source_address, destination).unwrap() };
-        description.prepare_next_stage(None, &[]).unwrap();
+        description.prepare_next_stage(&[], &[]).unwrap();
         assert_eq!(source_storage, target_storage);
     }
 
