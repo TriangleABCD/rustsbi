@@ -52,6 +52,12 @@ pub(in crate::device_tree::patch) struct EditPlan {
     pub(in crate::device_tree::patch) root_cells: CellCounts,
     pub(in crate::device_tree::patch) reserved_memory: Option<ReservedMemory>,
     pub(in crate::device_tree::patch) reservation_exists: bool,
+    /// `/chosen` 节点的结束偏移（没有该节点时为 `None`）。
+    pub(in crate::device_tree::patch) chosen_end: Option<usize>,
+    /// `/chosen` 下已有的属性名（用来拒绝重复添加）。
+    pub(in crate::device_tree::patch) chosen_properties: Vec<String>,
+    /// `/chosen` 的第一个子节点偏移（属性必须插在子节点之前）。
+    pub(in crate::device_tree::patch) chosen_first_child: Option<usize>,
     pub(in crate::device_tree::patch) hidden_nodes: Vec<Range<usize>>,
 }
 
@@ -68,6 +74,7 @@ struct OpenNode {
     is_root: bool,
     is_reserved_memory: bool,
     is_reservation: bool,
+    is_chosen: bool,
     address_cells: Option<u32>,
     size_cells: Option<u32>,
     enabled: bool,
@@ -81,6 +88,9 @@ struct EditPlanner {
     root_cells: Option<CellCounts>,
     reserved_memory: Option<ReservedMemory>,
     reservation_exists: bool,
+    chosen_end: Option<usize>,
+    chosen_properties: Vec<String>,
+    chosen_first_child: Option<usize>,
     hidden_nodes: Vec<Range<usize>>,
 }
 
@@ -116,6 +126,9 @@ impl EditPlanner {
             root_cells: None,
             reserved_memory: None,
             reservation_exists: false,
+            chosen_end: None,
+            chosen_properties: Vec::new(),
+            chosen_first_child: None,
             hidden_nodes: Vec::new(),
         }
     }
@@ -146,6 +159,15 @@ impl EditPlanner {
         }
         let is_reserved_memory =
             self.stack.len() == 1 && name.split('@').next() == Some("reserved-memory");
+        let is_chosen = self.stack.len() == 1 && name == "chosen";
+        if self
+            .stack
+            .last()
+            .is_some_and(|parent| parent.is_chosen)
+            && self.chosen_first_child.is_none()
+        {
+            self.chosen_first_child = Some(start);
+        }
         let is_reservation = self
             .stack
             .last()
@@ -158,6 +180,7 @@ impl EditPlanner {
             is_root,
             is_reserved_memory,
             is_reservation,
+            is_chosen,
             address_cells: None,
             size_cells: None,
             enabled: true,
@@ -167,10 +190,11 @@ impl EditPlanner {
     }
 
     fn record_property(&mut self, name: &str, value: &[u8]) -> Result<()> {
-        self.stack
-            .last_mut()
-            .ok_or(Error::InvalidArgs)?
-            .record_property(name, value)
+        let node = self.stack.last_mut().ok_or(Error::InvalidArgs)?;
+        if node.is_chosen {
+            self.chosen_properties.push(name.into());
+        }
+        node.record_property(name, value)
     }
 
     fn end_node(&mut self, token_offset: usize, end: usize) -> Result<()> {
@@ -192,6 +216,9 @@ impl EditPlanner {
             return Err(Error::InvalidArgs);
         }
         self.reservation_exists |= node.is_reservation;
+        if node.is_chosen {
+            self.chosen_end = Some(token_offset);
+        }
         if node.hide {
             self.hidden_nodes.push(node.start..end);
         }
@@ -215,6 +242,9 @@ impl EditPlanner {
             root_cells: self.root_cells.ok_or(Error::InvalidArgs)?,
             reserved_memory: self.reserved_memory,
             reservation_exists: self.reservation_exists,
+            chosen_end: self.chosen_end,
+            chosen_properties: self.chosen_properties,
+            chosen_first_child: self.chosen_first_child,
             hidden_nodes: self.hidden_nodes,
         })
     }

@@ -68,10 +68,14 @@ pub(super) fn set_total_size(output: &mut [u8], capacity: usize) -> Result<()> {
 }
 
 /// Returns a validated DTB with the requested next-stage edits.
+/** `/chosen` 下的属性名：告诉下一阶段机密区的边界（便于证明与诊断）。 */
+const CHOSEN_REGION: &str = "atfield,confidential-region";
+
 pub(super) fn prepare_next_stage(
     source: &[u8],
     reservations: &[Reservation],
     hidden_node_paths: &[&str],
+    chosen_region: Option<Reservation>,
 ) -> Result<Vec<u8>> {
     if hidden_node_paths
         .iter()
@@ -97,7 +101,7 @@ pub(super) fn prepare_next_stage(
     let mut structure = layout.structure.to_vec();
     nop_nodes(&mut structure, &edits.hidden_nodes)?;
 
-    if reservations.is_empty() {
+    if reservations.is_empty() && chosen_region.is_none() {
         let mut output = source[..layout.total_size].to_vec();
         let end = layout
             .structure_offset
@@ -109,17 +113,46 @@ pub(super) fn prepare_next_stage(
             .copy_from_slice(&structure);
         Ok(output)
     } else {
-        add_reservations(&layout, &edits, &structure, reservations, &names)
+        apply_edits(&layout, &edits, &structure, reservations, &names, chosen_region)
     }
 }
 
-fn add_reservations(
+fn apply_edits(
     layout: &Layout<'_>,
     edits: &EditPlan,
     structure: &[u8],
     reservations: &[Reservation],
     names: &[String],
+    chosen_region: Option<Reservation>,
 ) -> Result<Vec<u8>> {
+    let mut strings = layout.strings.to_vec();
+    let mut inserts: Vec<(usize, Vec<u8>)> = Vec::new();
+    if !reservations.is_empty() {
+        build_reservation_insert(edits, reservations, names, &mut strings, &mut inserts)?;
+    }
+    if let Some(region) = chosen_region {
+        build_chosen_insert(edits, region, &mut strings, &mut inserts)?;
+    }
+    // 从后往前插，前面的偏移才不会被已经插入的字节推走。
+    inserts.sort_by_key(|(offset, _)| core::cmp::Reverse(*offset));
+    let mut rewritten = structure.to_vec();
+    for (offset, bytes) in inserts {
+        if offset > rewritten.len() {
+            return Err(Error::InvalidArgs);
+        }
+        rewritten.splice(offset..offset, bytes);
+    }
+    writer::rebuild(layout, &rewritten, &strings)
+}
+
+/// 把保留区节点组装成一次插入（父节点不存在时连父节点一起造）。
+fn build_reservation_insert(
+    edits: &EditPlan,
+    reservations: &[Reservation],
+    names: &[String],
+    strings: &mut Vec<u8>,
+    inserts: &mut Vec<(usize, Vec<u8>)>,
+) -> Result<()> {
     if let Some(reserved) = edits.reserved_memory.as_ref()
         && (!reserved.accepts_firmware_child
             || reserved.cells != edits.root_cells
@@ -134,12 +167,11 @@ fn add_reservations(
         .unwrap_or(edits.root_cells);
     plan::validate_cell_widths(cells)?;
 
-    let mut strings = layout.strings.to_vec();
-    let address_cells_name = writer::append_string(&mut strings, "#address-cells")?;
-    let size_cells_name = writer::append_string(&mut strings, "#size-cells")?;
-    let ranges_name = writer::append_string(&mut strings, "ranges")?;
-    let reg_name = writer::append_string(&mut strings, "reg")?;
-    let no_map_name = writer::append_string(&mut strings, "no-map")?;
+    let address_cells_name = writer::append_string(strings, "#address-cells")?;
+    let size_cells_name = writer::append_string(strings, "#size-cells")?;
+    let ranges_name = writer::append_string(strings, "ranges")?;
+    let reg_name = writer::append_string(strings, "reg")?;
+    let no_map_name = writer::append_string(strings, "no-map")?;
 
     let mut children = Vec::new();
     for (reservation, name) in reservations.iter().zip(names) {
@@ -173,15 +205,41 @@ fn add_reservations(
         (edits.root_end, parent)
     };
 
-    let structure_size = structure
-        .len()
-        .checked_add(insertion.len())
-        .ok_or(Error::Overflow)?;
-    let mut rewritten = Vec::with_capacity(structure_size);
-    rewritten.extend_from_slice(&structure[..insertion_offset]);
-    rewritten.extend_from_slice(&insertion);
-    rewritten.extend_from_slice(&structure[insertion_offset..]);
-    writer::rebuild(layout, &rewritten, &strings)
+    inserts.push((insertion_offset, insertion));
+    Ok(())
+}
+
+/// 把 `atfield,confidential-region = <addr, size>` 插进 `/chosen`。
+///
+/// 只在 `/chosen` 已存在时插入（QEMU virt 一定有；没有就报错，而不是悄悄造节点）。
+fn build_chosen_insert(
+    edits: &EditPlan,
+    region: Reservation,
+    strings: &mut Vec<u8>,
+    inserts: &mut Vec<(usize, Vec<u8>)>,
+) -> Result<()> {
+    // 属性必须排在子节点之前：有子节点就插在第一个子节点前面。
+    let end = edits
+        .chosen_first_child
+        .or(edits.chosen_end)
+        .ok_or(Error::InvalidArgs)?;
+    if edits
+        .chosen_properties
+        .iter()
+        .any(|name| name == CHOSEN_REGION)
+    {
+        return Err(Error::InvalidArgs);
+    }
+    let name = writer::append_string(strings, CHOSEN_REGION)?;
+    let cells = edits.root_cells;
+    plan::validate_cell_widths(cells)?;
+    let mut value = Vec::new();
+    writer::push_cells(&mut value, region.address(), cells.address_cells)?;
+    writer::push_cells(&mut value, region.size(), cells.size_cells)?;
+    let mut property = Vec::new();
+    writer::push_property(&mut property, name, &value)?;
+    inserts.push((end, property));
+    Ok(())
 }
 
 fn nop_nodes(structure: &mut [u8], spans: &[core::ops::Range<usize>]) -> Result<()> {

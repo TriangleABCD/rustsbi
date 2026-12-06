@@ -141,8 +141,8 @@ pub unsafe extern "C" fn finish_boot() -> ! {
         ".align 2",
         // Discard the current call chain: sp becomes this hart's clean top.
         "call {locate}",
-        // Runtime Rust uses the interrupted M stack for machine exceptions.
-        "csrw mscratch, zero",
+        // `mscratch` 不在这里清零：AT Field 接管 `mtvec` 之后它是 TSM 的
+        // 每 hart trap frame 指针（见 AT-Field 的 trap 决策文档）。
         "call {finisher}",
         // The finisher diverges; reaching this point is a firmware bug.
         "j {fail_stop}",
