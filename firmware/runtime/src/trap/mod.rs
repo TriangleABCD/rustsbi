@@ -6,6 +6,7 @@
 mod decode;
 mod dispatch;
 mod emulate;
+mod foreign;
 pub(crate) mod entry;
 mod frame;
 mod handlers;
@@ -13,6 +14,7 @@ mod init;
 mod memory;
 mod redirect;
 
+pub use foreign::rustsbi_foreign_trap;
 pub use init::init;
 
 use csr::values::{Address, trap::Exception};
