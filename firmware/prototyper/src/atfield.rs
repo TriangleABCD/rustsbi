@@ -99,9 +99,10 @@ pub(crate) fn hart_init(is_boot_hart: bool) {
 
     let hart_id = riscv::register::mhartid::read();
     // SAFETY: 该地址由 AT Field 的链接脚本固定为镜像入口，镜像由 QEMU 的
-    // loader（`-device loader,file=...,addr=0x100000000`）预先装入。
+    // loader（`-device loader,file=...,addr=0x180000000`）预先装入。
     // 入口遵循 C ABI 并且会正常返回。
-    let entry: extern "C" fn(usize, usize, usize) = unsafe { core::mem::transmute(ATFIELD_ENTRY) };
+    let entry: extern "C" fn(usize, usize, usize, usize) =
+        unsafe { core::mem::transmute(ATFIELD_ENTRY) };
     let role = if is_boot_hart {
         ROLE_PRIMARY
     } else {
@@ -109,7 +110,10 @@ pub(crate) fn hart_init(is_boot_hart: bool) {
     };
     // Acquire 与 boot hart 的 Release 配对（这里也可能读到 boot hart 自己写的值）。
     let fdt = NEXT_STAGE_FDT.load(core::sync::atomic::Ordering::Acquire);
-    entry(hart_id, role, fdt);
+    // 第四个参数：固件的 trap 转发入口。TSM 持有 `mtvec`，凡它不处理的 trap 都调这里
+    // （见 `runtime::trap::rustsbi_foreign_trap`）。
+    let foreign_trap = runtime::trap::rustsbi_foreign_trap as usize;
+    entry(hart_id, role, fdt, foreign_trap);
 
     // 调试用：先把这行日志（共用同一个 16550）打完，再放 secondary hart 进来，
     // 否则 boot hart 的日志会和 secondary 的首次打印抢 THR（会丢字节）。
