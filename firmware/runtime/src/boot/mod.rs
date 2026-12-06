@@ -212,7 +212,10 @@ unsafe extern "C" fn enter_stage(hart_id: usize, opaque: usize) -> ! {
         // This function diverges. Retire the finisher's Rust stack before
         // publishing the clean trap stack for the next-stage payload.
         "call {locate}",
-        "csrw mscratch, sp",
+        // `mscratch` 归 AT Field 所有：它接管了 `mtvec`，需要这个 CSR 作为
+        // 每 hart 的 trap frame 指针（`trap.S` 用 `csrrw sp, mscratch, sp` 换栈）。
+        // 这一句原本是给 Runtime 自己的 trap entry 用的，而那套 entry 在
+        // "mtvec 归 TSM" 的配置下不可达（见 AT-Field 的 decisions/trap 文档）。
         "fence.i",
         "li ra, 0",
         "li sp, 0",
