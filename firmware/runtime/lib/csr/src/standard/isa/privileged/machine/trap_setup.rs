@@ -129,6 +129,16 @@ csr! {
         MDTH[10] { rw: DoubleTrapState { Clear = 0, Set = 1 } }
 }
 
+impl Status<Write> {
+    /// 从原始位构造一个"已准备写"的值。
+    ///
+    /// 给跨镜像的 trap 转发用：AT Field 把出事时的 `mstatus` 原样交回来，
+    /// 这里要把它变回类型化的值，而不是从当前 CSR 重新读（那已经是 TSM 的状态了）。
+    pub const fn from_bits(bits: usize) -> Self {
+        Self::from_raw(bits)
+    }
+}
+
 impl Status {
     /// Sets an interrupt field.
     ///

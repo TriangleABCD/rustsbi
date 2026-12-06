@@ -117,7 +117,7 @@ macro_rules! csr {
             /// Reads a field from this local value without accessing hardware.
             #[inline]
             pub fn get<F: $crate::value::ReadField<$name<$crate::Read>>>(self) -> F::Value {
-                F::get($name::from_bits(self.0))
+                F::get(<$name<$crate::Read>>::from_bits(self.0))
             }
             /// Writes a field in this local value without accessing hardware.
             #[inline]
