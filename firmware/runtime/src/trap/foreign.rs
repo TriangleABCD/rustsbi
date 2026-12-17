@@ -82,7 +82,10 @@ pub unsafe extern "C" fn rustsbi_foreign_trap(
     // SAFETY: 调用方保证两个 out 指针可写。
     unsafe {
         *out_epc = saved.frame.epc;
-        *out_mstatus = usize::from(saved.frame.status) | (saved.frame.status_high << 32);
+        // RV64 下 `saved.frame.status` 已是完整的 64 位 `mstatus`（含 MPV/GVA 等高 32 位）；
+        // 不能再把旧的 `status_high << 32` 按位 OR 回去，否则会撤销 `leave_virtualization()`
+        // 等对高 32 位清零的修改。
+        *out_mstatus = usize::from(saved.frame.status);
         core::arch::asm!("csrw mscratch, {}", in(reg) saved_scratch, options(nostack));
     }
 }
